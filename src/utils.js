@@ -1,9 +1,24 @@
-import { sheetsBaseUrl, rootURL, stateLabels } from "./constants";
+import { sheetsBaseUrl, rootURL, stateLabels, API_KEY } from "./constants";
+
+import { csvParse } from "d3"
+
+
+export const parseArr = (data) => {
+  let parsed = csvParse(data.values.map(a => a.join(',')).join('\n'))
+  return parsed.map(row => relabelKeys(row))
+}
+
+
+export const getSheetNames = (sheetsID) => {
+  return fetch(`${sheetsBaseUrl}/${sheetsID}?key=${API_KEY}&fields=sheets.properties.title`)
+      .then(resp => resp.json())
+      .then(resp => resp.sheets)
+}
 
 export const buildSheetsURL = (tab, sheetsID) =>
   process.env.LOCAL_DATA === "true"
     ? `${rootURL}/sheets/${sheetsID}/${tab}.json`
-    : `${sheetsBaseUrl}/${sheetsID}/${tab}/public/basic?alt=json`;
+    : `${sheetsBaseUrl}/${sheetsID}/values/${tab}?key=${API_KEY}`;
 
 export const buildMapURL = map => `${rootURL}${map}.json`;
 
@@ -26,15 +41,22 @@ export const formatAsPercentage = value => {
   if (isNaN(value)) {
     return value;
   }
-  const percentage = value <= 1 ? value * 100 : value;
+  let percentage = value <= 1 ? value * 100 : value;
+
+  if(!percentage.toFixed) {
+    return percentage
+  }
   return `${percentage.toFixed(0)}%`;
 };
 
 export const parseStats = data => {
   const cleanStats = [];
-  data.feed.entry.forEach(d => {
-    const row = parseRow(d.content.$t);
-    row.fips = fipsOrString(d.title.$t); // Need to add the first column manually
+  data.forEach(d => {
+    const row = d
+    row.label = row["Label"]
+    row.fips = fipsOrString(d.Code); // Need to add the first column manually
+    // delete row["Code"]
+    // delete row["Label"]
     cleanStats.push(row);
   });
   return cleanStats;
@@ -156,13 +178,40 @@ export const buildEmbedCode = shareState => {
   const embedScript = [
     '<script>!function(d,w){if(!w.dfpMap){w.dfpMap="init";',
     'var i=d.createElement("script"),s=d.createElement("link");',
-    'i.setAttribute("src","https://pizza-to-the-polls.github.io',
+    'i.setAttribute("src","https://dataforprogress.github.io',
     '/data-maps/src/index.js"),s.setAttribute("href",',
-    '"https://pizza-to-the-polls.github.io/data-maps/styles/style.css"),',
+    '"https://dataforprogress.github.io/data-maps/styles/style.css"),',
     's.setAttribute("rel","stylesheet"), s.setAttribute("type","text/css")',
     ',d.head.appendChild(i),d.head.appendChild(s)}}(document,window);</script>'
   ].join('')
 
 
   return `${embedDiv.outerHTML}${embedScript}`
+}
+
+
+const RENAMED_KEYS = {
+  "Buckets": "buckets",
+  "Dataset": "dataset",
+  "Issue": "issue",
+  "Issue label": "issuelabel",
+  "Legend label": "legendLabel",
+  "Max": "max",
+  "Min": "min",
+  "Neutral Midpoint": "neutralMidpoint",
+  "Scale": "scale",
+  "Tab": "tab",
+  "Title": "title",
+  "buckets": "buckets",
+  "issueKey": "issuekey",
+  "scaleType": "scaleType",
+  "Content": "content"
+}
+export const relabelKeys = (obj) => {
+  return Object.keys(obj).reduce((new_obj, key) => {
+    return { 
+      ...new_obj,
+      [RENAMED_KEYS[key] ? RENAMED_KEYS[key] : key]: obj[key],
+    }
+  }, {})
 }
