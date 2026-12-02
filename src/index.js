@@ -1,7 +1,7 @@
 import { select, json } from "d3";
 
 import { prefix, DEFAULT_SCALE, DEFAULT_BUCKETS } from "./constants";
-import { getMapConfig, buildMapURL, buildSheetsURL, parseRow, floatOrNull } from "./utils";
+import { getMapConfig, buildMapURL, buildSheetsURL, parseArr, floatOrNull, getSheetNames } from "./utils";
 import { getContent, showContent, initDom, toggleLoading } from "./content";
 import { removeDetails, initDetails } from "./map/details";
 import { initTooltip, removeTooltip } from "./map/tooltip";
@@ -12,6 +12,7 @@ let currentDataset;
 let mapSelectorContainer;
 let title;
 let sheetKey;
+let sheetNames = {};
 
 const datasets = {};
 const sheets = {};
@@ -24,18 +25,22 @@ const build = (tab, options, attempts) => {
   options = options || {};
   options.mapKey = mapKeys[tab];
   options.sheetKey = sheetKey;
-
   toggleLoading(true);
   if (!sheets[tab])
-    return json(buildSheetsURL(tab, sheetKey)).then(raw => {
-      sheets[tab] = raw;
-      build(tab, options);
-    });
+    return fetch(buildSheetsURL(sheetNames[tab - 1].properties.title, sheetKey))
+      .then(resp => resp.json())
+      // .then(resp => csv(resp.values.join("\n")))
+      .then(response => {
+        let data = parseArr(response)
+        sheets[tab] = data;
+        build(tab, options);
+      });
 
   const map = maps[mapKeys[tab]];
 
   if (!map) {
     const attempt = attempts || 0;
+
     if (attempt < 2) {
       return setTimeout(() => build(tab, options, attempt + 1), 500);
     }
@@ -55,9 +60,8 @@ const build = (tab, options, attempts) => {
 };
 
 const updateClickInstructions = value => {
-  select(`.${prefix}click-instructions`).text(
-    `Click a ${value === "state" ? "state" : "district"} for details`
-  );
+  const unit = { state: "state", county: "county" }[value] || "district";
+  select(`.${prefix}click-instructions`).text(`Click a ${unit} for details`);
 };
 const addStateAndDistrictToggle = (container, dataset, selected) => {
   const toggleContainer = select(container).select(`.${prefix}toggle`);
@@ -79,13 +83,15 @@ const addStateAndDistrictToggle = (container, dataset, selected) => {
         build(selected.tab);
       });
 
+    // some datsets specify a year or session of congress, such as house-118. Let's simply show 'house'
+    const splitDatasetName = x => x.split("-")[0];
     toggle
       .selectAll("option")
       .data(dataset.maps)
       .enter()
       .append("option")
       .attr("value", d => d.toLowerCase())
-      .text(d => dataset[d].dataset);
+      .text(d => splitDatasetName(dataset[d].dataset));
 
     if (selected) toggle.property("value", selected);
   }
@@ -120,17 +126,11 @@ const addMapSelector = (container, data, firstKey) => {
     .attr("value", d => d)
     .text(d => datasets[d].label);
 
-  mapSelector.select(`option[value=${firstKey}]`).attr("selected", true);
+  mapSelector.select(`option[value="${firstKey}]"`).attr("selected", true);
 };
 
-const initDataMap = container => {
-  sheetKey = container ? container.getAttribute("data-spreadsheet-key") : null;
 
-  if (!sheetKey) {
-    console.error("Cannot init maps without a key - set the data-spreadsheet-key attribute");
-    return;
-  }
-
+const initDataMap = (container) => {
   initDom(container);
   initMap(container);
   initTable(container);
@@ -146,77 +146,117 @@ const initDataMap = container => {
   const loadedMaps = { [startMap]: true };
 
   // Get the Settings tab which lists all the datasets (other tabs) we'll later get
-  json(buildSheetsURL(1, sheetKey)).then(response => {
-    response.feed.entry.forEach(entry => {
-      try {
-        const dataset = parseRow(entry.content.$t);
-        const key = entry.title.$t;
-        const mapKey = dataset.dataset.replace(/\s/g, "-").toLowerCase();
+  fetch(buildSheetsURL(sheetNames[0].properties.title, sheetKey))
+    .then(resp => resp.json())
+    // .then(resp => csv(resp.values.join("\n")))
+    .then(response => {
+      let data = parseArr(response);
+      data.forEach(dataset => {
+        try {
+          const key = dataset.title;
+          let mapKey = dataset.dataset.replace(/\s/g, "-").toLowerCase();
+          // const mapKeySuffix = dataset.suffix.repl.replace(/\s/g, "-").toLowerCase();
+          // if (mapKeySuffix) {
+          //   mapKey = mapKey + `-${mapKeySuffix}`
+          // }
 
-        if (!loadedMaps[mapKey]) {
-          fetchMap(mapKey);
-          loadedMaps[mapKey] = true;
+          if (!loadedMaps[mapKey]) {
+            fetchMap(mapKey);
+            loadedMaps[mapKey] = true;
+          }
+
+          dataset.scaleType = dataset.scale || DEFAULT_SCALE;
+          dataset.buckets = Number(dataset.buckets) || DEFAULT_BUCKETS;
+          dataset.issuekey = key
+
+          if (!Object.prototype.hasOwnProperty.call(datasets, key)) {
+            datasets[key] = {};
+            datasets[key].label = dataset.label || dataset.issuelabel;
+            datasets[key].title = dataset.title || `Support for ${datasets[key].label}`;
+            datasets[key].defaultTab = dataset.tab;
+            datasets[key].scaleType = dataset.scaleType;
+            datasets[key].legendLabel = dataset.legendLabel || "Issue support";
+            datasets[key].defaultMap = mapKey;
+            datasets[key].issuekey = key;
+            datasets[key].maps = [];
+            datasets[key].tabs = [];
+            datasets[key].buckets = Number(dataset.buckets) || DEFAULT_BUCKETS;
+            if (dataset.max) datasets[key].max = floatOrNull(dataset.max);
+            if (dataset.min) datasets[key].min = floatOrNull(dataset.min);
+          }
+          datasets[key][mapKey] = dataset;
+          datasets[key].maps.push(mapKey);
+          datasets[key].tabs.push(dataset.tab);
+          mapKeys[dataset.tab] = mapKey;
+        } catch (error) {
+          console.error(
+            `Could not import settings row ${dataset.title} ${dataset.content}, error:`
+          );
+          console.error(error);
         }
+      });
 
-        dataset.scaleType = dataset.scale || DEFAULT_SCALE;
-        dataset.buckets = Number(dataset.buckets) || DEFAULT_BUCKETS;
-        dataset.issuekey = key
+      const {
+        datasetKeys,
+        firstKey,
+        firstDataset,
+        firstTab,
+        firstMap,
+        firstFilter,
+        firstFeature
+      } = getMapConfig(datasets, {
+        startMap,
+        startKey: container.getAttribute("data-start-key"),
+        startFilter: container.getAttribute("data-start-filter"),
+        startFeature: container.getAttribute("data-start-feature")
+      });
 
-        if (!Object.prototype.hasOwnProperty.call(datasets, key)) {
-          datasets[key] = {};
-          datasets[key].label = dataset.label || dataset.issuelabel;
-          datasets[key].title = dataset.title || `Support for ${datasets[key].label}`;
-          datasets[key].defaultTab = dataset.tab;
-          datasets[key].scaleType = dataset.scaleType;
-          datasets[key].legendLabel = dataset.legendlabel || "Issue support";
-          datasets[key].defaultMap = mapKey;
-          datasets[key].issuekey = key;
-          datasets[key].maps = [];
-          datasets[key].tabs = [];
-          datasets[key].buckets = Number(dataset.buckets) || DEFAULT_BUCKETS;
-          if (dataset.max) datasets[key].max = floatOrNull(dataset.max);
-          if (dataset.min) datasets[key].min = floatOrNull(dataset.min);
-        }
-        datasets[key][mapKey] = dataset;
-        datasets[key].maps.push(mapKey);
-        datasets[key].tabs.push(dataset.tab);
-        mapKeys[dataset.tab] = mapKey;
-      } catch (error) {
-        console.error(
-          `Could not import settings row ${entry.title.$t} ${entry.content.$t}, error:`
-        );
-        console.error(error);
+      currentDataset = firstDataset;
+
+      if (datasetKeys.length > 1) {
+        addMapSelector(container, datasetKeys, firstKey);
       }
+      if (Object.values(mapKeys).length > 1) {
+        addStateAndDistrictToggle(container, firstDataset, firstMap);
+      }
+
+      build(firstTab, { firstFilter, firstFeature });
+      updateClickInstructions(firstMap);
+      getContent(currentDataset.issuekey, sheetKey, sheetNames);
     });
-
-    const {
-      datasetKeys,
-      firstKey,
-      firstDataset,
-      firstTab,
-      firstMap,
-      firstFilter,
-      firstFeature
-    } = getMapConfig(datasets, {
-      startMap,
-      startKey: container.getAttribute("data-start-key"),
-      startFilter: container.getAttribute("data-start-filter"),
-      startFeature: container.getAttribute("data-start-feature")
-    });
-
-    currentDataset = firstDataset;
-
-    if (datasetKeys.length > 1) {
-      addMapSelector(container, datasetKeys, firstKey);
-    }
-    if (Object.values(mapKeys).length > 1) {
-      addStateAndDistrictToggle(container, firstDataset, firstMap);
-    }
-
-    build(firstTab, { firstFilter, firstFeature });
-    updateClickInstructions(firstMap);
-    getContent(currentDataset.issuekey, sheetKey);
-  });
 };
 
-initDataMap(document.querySelector(".data-progress-maps"));
+
+const init = (container) => {
+  sheetKey = container ? container.getAttribute("data-spreadsheet-key") : null;
+
+  var url = new URL(window.location);
+  var searchParams = new URLSearchParams(url.search);
+  let querySheetId = searchParams.get('sheet-id')
+
+  // allow user to specify sheet in url params
+  if (querySheetId) {
+    let oldSheetKey = sheetKey
+    sheetKey = querySheetId
+    container.setAttribute("data-spreadsheet-key", querySheetId)
+    setTimeout(() => {
+      let textarea = document.getElementsByTagName('textarea')
+      if (textarea[0]) {
+        textarea[0].innerHTML = textarea[0].innerHTML.replace(oldSheetKey, sheetKey)
+      }
+    }, 100)
+  }
+
+  if (!sheetKey) {
+    console.error("Cannot init maps without a key - set the data-spreadsheet-key attribute");
+    return;
+  }
+
+  getSheetNames(sheetKey).then(results => {
+    sheetNames = results;
+    initDataMap(container)
+  })
+}
+
+
+init(document.querySelector(".data-progress-maps"));

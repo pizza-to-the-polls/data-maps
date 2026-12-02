@@ -1,4 +1,5 @@
-export const sheetsBaseUrl = "https://spreadsheets.google.com/feeds/list";
+export const sheetsBaseUrl = "https://sheets.googleapis.com/v4/spreadsheets";
+export const API_KEY = "AIzaSyAlyETqW8C8tW0wvooXJasGFv9a-_OvlW0"
 export const excludedKeys = [
   "id",
   "fips",
@@ -14,11 +15,13 @@ export const prefix = "dfp-map__";
 export const rootURL =
   process.env.NODE_ENV === "development"
     ? "http://localhost:1234/"
-    : "https://pizza-to-the-polls.github.io/data-maps/";
+    : "https://dataforprogress.github.io/data-maps/";
 export const legendWidth = 320;
 export const legendHeight = 40;
 export const nonFilters = [
   "label",
+  'Label',
+  "Code",
   "fips",
   "state",
   "content",
@@ -40,6 +43,8 @@ export const DIVERGENT_SCALE = "red-to-blue";
 export const INVERTED_SCALE = "blue-to-red";
 export const DYNAMIC_SCALE = "dynamic";
 export const INVERTED_DYNAMIC_SCALE = "dynamic-inverted";
+export const RED_GREEN = "red-to-green";
+export const GREEN_RED = "green-to-red";
 export const DEFAULT_SCALE = DIVERGENT_SCALE;
 export const DEFAULT_BUCKETS = 7;
 
